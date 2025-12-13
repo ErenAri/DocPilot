@@ -93,12 +93,20 @@ RERANK_BATCH_SIZE=16    # Cross-encoder reranking batch size
 
 **Problem**: MySQL query optimizer sometimes chose suboptimal indexes for filtered vector searches.
 
-**Solution**: Added explicit index hints (`USE INDEX`) to guide the query optimizer.
+**Solution**: Added optional index hints (`USE INDEX`) with automatic detection and graceful fallback. The system checks if recommended indexes exist before applying hints.
 
 **Benefits**:
 - More predictable query performance
 - Better utilization of available indexes
 - Improved performance for org_id filtered queries
+- Safe fallback if indexes don't exist
+
+**Required Indexes**: The following indexes should be created for optimal performance (created automatically by `ensure_chunks_secondary_indexes()`):
+```sql
+CREATE INDEX idx_chunks_org ON chunks (org_id);
+CREATE INDEX idx_chunks_doc_ord ON chunks (doc_id, ord);
+CREATE INDEX idx_chunks_embedding ON chunks (embedding) USING HNSW;
+```
 
 ## 7. Batch Reranking
 

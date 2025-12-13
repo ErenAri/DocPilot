@@ -426,12 +426,25 @@ def fetch_chunks_by_ids(conn, ids):
 
 def knn_search(conn, vector_literal, top_k, filter_category=None, org_id=None, doc_id=None):
     cur = conn.cursor(dictionary=True)
+    # Use index hints only if indexes exist (added by ensure_chunks_secondary_indexes)
+    # Fallback to no hints if indexes are missing
+    index_hint = ""
+    try:
+        # Check if recommended indexes exist
+        test_cur = conn.cursor()
+        test_cur.execute("SHOW INDEX FROM chunks WHERE Key_name IN ('idx_chunks_org', 'idx_chunks_embedding')")
+        if test_cur.fetchone():
+            index_hint = "USE INDEX (idx_chunks_org, idx_chunks_embedding)"
+        test_cur.close()
+    except Exception:
+        pass  # Ignore errors, proceed without hints
+    
     if filter_category:
         q = """
         WITH knn AS (
           SELECT id, doc_id, ord, text,
                  VEC_COSINE_DISTANCE(embedding, %s) AS dist
-          FROM chunks USE INDEX (idx_chunks_org, idx_chunks_embedding)
+          FROM chunks {index_hint}
           {chunk_where}
           ORDER BY dist ASC
           LIMIT %s
@@ -445,6 +458,7 @@ def knn_search(conn, vector_literal, top_k, filter_category=None, org_id=None, d
         LIMIT %s
         """
         q = q.format(
+            index_hint=index_hint,
             chunk_where=(
                 "WHERE org_id = %s AND doc_id = %s" if (org_id and doc_id) else
                 "WHERE org_id = %s" if org_id else
@@ -470,12 +484,13 @@ def knn_search(conn, vector_literal, top_k, filter_category=None, org_id=None, d
         q = """
         SELECT id, doc_id, ord, text,
                VEC_COSINE_DISTANCE(embedding, %s) AS dist
-        FROM chunks USE INDEX (idx_chunks_org, idx_chunks_embedding)
+        FROM chunks {index_hint}
         {chunk_where}
         ORDER BY dist ASC
         LIMIT %s
         """
         q = q.format(
+            index_hint=index_hint,
             chunk_where=(
                 "WHERE org_id = %s AND doc_id = %s" if (org_id and doc_id) else
                 "WHERE org_id = %s" if org_id else

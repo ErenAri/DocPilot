@@ -688,11 +688,11 @@ async def dashboard_metrics():
         conn = get_conn()
         cur = conn.cursor(dictionary=True)
 
-        # 1) Live Query Feed: optimized with LEFT JOINs instead of correlated subqueries
+        # 1) Live Query Feed: optimized with LEFT JOINs and GROUP BY to prevent duplicates
         cur.execute(
             """
             SELECT a.ts, a.query, 
-                   COALESCE(e.latency_ms, al.latency_ms) AS latency_ms
+                   COALESCE(MAX(e.latency_ms), MAX(al.latency_ms)) AS latency_ms
             FROM audit_logs a
             LEFT JOIN eval_logs e 
               ON e.route = a.route 
@@ -704,6 +704,7 @@ async def dashboard_metrics():
               AND al.ts BETWEEN a.ts - INTERVAL 2 MINUTE AND a.ts + INTERVAL 2 MINUTE
             WHERE (a.org_id <=> %s)
               AND a.query IS NOT NULL AND a.query <> ''
+            GROUP BY a.id, a.ts, a.query
             ORDER BY a.ts DESC
             LIMIT 10
             """
