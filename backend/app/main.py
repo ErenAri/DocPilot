@@ -688,29 +688,20 @@ async def dashboard_metrics():
         conn = get_conn()
         cur = conn.cursor(dictionary=True)
 
-        # 1) Live Query Feed: last 10 audit_logs with matched latency (nearest eval_logs or analytics_log)
+        # 1) Live Query Feed: optimized with LEFT JOINs instead of correlated subqueries
         cur.execute(
             """
-            SELECT a.ts, a.query,
-                   (
-                     SELECT e.latency_ms
-                     FROM eval_logs e
-                     WHERE e.route = a.route
-                       AND e.query = a.query
-                       AND e.ts BETWEEN a.ts - INTERVAL 2 MINUTE AND a.ts + INTERVAL 2 MINUTE
-                     ORDER BY ABS(TIMESTAMPDIFF(SECOND, e.ts, a.ts)) ASC
-                     LIMIT 1
-                   ) AS latency_ms_eval,
-                   (
-                     SELECT al.latency_ms
-                     FROM analytics_log al
-                     WHERE al.route = a.route
-                       AND al.query = a.query
-                       AND al.ts BETWEEN a.ts - INTERVAL 2 MINUTE AND a.ts + INTERVAL 2 MINUTE
-                     ORDER BY ABS(TIMESTAMPDIFF(SECOND, al.ts, a.ts)) ASC
-                     LIMIT 1
-                   ) AS latency_ms_analytics
+            SELECT a.ts, a.query, 
+                   COALESCE(e.latency_ms, al.latency_ms) AS latency_ms
             FROM audit_logs a
+            LEFT JOIN eval_logs e 
+              ON e.route = a.route 
+              AND e.query = a.query 
+              AND e.ts BETWEEN a.ts - INTERVAL 2 MINUTE AND a.ts + INTERVAL 2 MINUTE
+            LEFT JOIN analytics_log al 
+              ON al.route = a.route 
+              AND al.query = a.query 
+              AND al.ts BETWEEN a.ts - INTERVAL 2 MINUTE AND a.ts + INTERVAL 2 MINUTE
             WHERE (a.org_id <=> %s)
               AND a.query IS NOT NULL AND a.query <> ''
             ORDER BY a.ts DESC
@@ -732,11 +723,10 @@ async def dashboard_metrics():
                     ts_str = str(ts_val)
             except Exception:
                 ts_str = str(ts_val)
-            latency_ms = r.get("latency_ms_eval") if r.get("latency_ms_eval") is not None else r.get("latency_ms_analytics")
             live_rows.append({
                 "ts": ts_str,
                 "query": r.get("query"),
-                "latency_ms": latency_ms,
+                "latency_ms": r.get("latency_ms"),
             })
 
         # 2) Queries per minute (last 10 minutes)

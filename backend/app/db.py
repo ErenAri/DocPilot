@@ -1,20 +1,50 @@
 import os, json, uuid, datetime, mysql.connector
+from mysql.connector import pooling
 from dotenv import load_dotenv
 
 load_dotenv()
 
+# Connection pool for better performance
+_connection_pool = None
+
+def _get_pool():
+    """Get or create the connection pool."""
+    global _connection_pool
+    if _connection_pool is None:
+        ssl_ca = os.getenv("TIDB_CA_CERT_PATH")
+        pool_config = {
+            "pool_name": "docpilot_pool",
+            "pool_size": int(os.getenv("DB_POOL_SIZE", "10")),
+            "pool_reset_session": True,
+            "host": os.getenv("TIDB_HOST"),
+            "port": int(os.getenv("TIDB_PORT", "4000")),
+            "user": os.getenv("TIDB_USER"),
+            "password": os.getenv("TIDB_PASSWORD"),
+            "database": os.getenv("TIDB_DATABASE", "docpilot"),
+        }
+        if ssl_ca:
+            pool_config["ssl_ca"] = ssl_ca
+        _connection_pool = pooling.MySQLConnectionPool(**pool_config)
+    return _connection_pool
+
 def get_conn():
-    ssl_ca = os.getenv("TIDB_CA_CERT_PATH")
-    conn_kwargs = {
-        "host": os.getenv("TIDB_HOST"),
-        "port": int(os.getenv("TIDB_PORT", "4000")),
-        "user": os.getenv("TIDB_USER"),
-        "password": os.getenv("TIDB_PASSWORD"),
-        "database": os.getenv("TIDB_DATABASE", "docpilot"),
-    }
-    if ssl_ca:
-        conn_kwargs["ssl_ca"] = ssl_ca
-    return mysql.connector.connect(**conn_kwargs)
+    """Get a connection from the pool."""
+    try:
+        pool = _get_pool()
+        return pool.get_connection()
+    except Exception:
+        # Fallback to direct connection if pooling fails
+        ssl_ca = os.getenv("TIDB_CA_CERT_PATH")
+        conn_kwargs = {
+            "host": os.getenv("TIDB_HOST"),
+            "port": int(os.getenv("TIDB_PORT", "4000")),
+            "user": os.getenv("TIDB_USER"),
+            "password": os.getenv("TIDB_PASSWORD"),
+            "database": os.getenv("TIDB_DATABASE", "docpilot"),
+        }
+        if ssl_ca:
+            conn_kwargs["ssl_ca"] = ssl_ca
+        return mysql.connector.connect(**conn_kwargs)
 
 def _embed_dim() -> int:
     # Keep in sync with embeddings.get_embed_dim
@@ -369,13 +399,17 @@ def get_user_by_token(conn, token: str):
 
 def fetch_document_text(conn, doc_id: str) -> str:
     cur = conn.cursor()
+    # Use a single query with proper ordering
     cur.execute(
-        "SELECT text FROM chunks WHERE doc_id=%s ORDER BY ord ASC",
+        "SELECT GROUP_CONCAT(text ORDER BY ord SEPARATOR '\n') AS full_text "
+        "FROM chunks WHERE doc_id=%s GROUP BY doc_id",
         (doc_id,)
     )
-    parts = [row[0] or "" for row in cur.fetchall()]
+    row = cur.fetchone()
     cur.close()
-    return "\n".join(parts)
+    if row and row[0]:
+        return str(row[0])
+    return ""
 
 def fetch_chunks_by_ids(conn, ids):
     if not ids:
@@ -397,7 +431,7 @@ def knn_search(conn, vector_literal, top_k, filter_category=None, org_id=None, d
         WITH knn AS (
           SELECT id, doc_id, ord, text,
                  VEC_COSINE_DISTANCE(embedding, %s) AS dist
-          FROM chunks
+          FROM chunks USE INDEX (idx_chunks_org, idx_chunks_embedding)
           {chunk_where}
           ORDER BY dist ASC
           LIMIT %s
@@ -436,7 +470,7 @@ def knn_search(conn, vector_literal, top_k, filter_category=None, org_id=None, d
         q = """
         SELECT id, doc_id, ord, text,
                VEC_COSINE_DISTANCE(embedding, %s) AS dist
-        FROM chunks
+        FROM chunks USE INDEX (idx_chunks_org, idx_chunks_embedding)
         {chunk_where}
         ORDER BY dist ASC
         LIMIT %s
@@ -504,7 +538,7 @@ def hybrid_search(conn, vector_literal, keyword, top_k, filter_category=None, or
                 params.append(org_id)
             if doc_id:
                 params.append(doc_id)
-            params.append(top_k * 10)
+            params.append(top_k * 3)  # Reduced from 10x to 3x for better performance
             params.append(vector_literal)
             if org_id:
                 params.append(org_id)
@@ -538,7 +572,7 @@ def hybrid_search(conn, vector_literal, keyword, top_k, filter_category=None, or
                 params.append(org_id)
             if doc_id:
                 params.append(doc_id)
-            params.append(top_k * 10)
+            params.append(top_k * 3)  # Reduced from 10x to 3x for better performance
             params.append(vector_literal)
             if org_id:
                 params.append(org_id)
@@ -573,7 +607,7 @@ def hybrid_search(conn, vector_literal, keyword, top_k, filter_category=None, or
             params = [like_kw, filter_category]
             if org_id:
                 params.append(org_id)
-            params.append(top_k * 10)
+            params.append(top_k * 3)  # Reduced from 10x to 3x for better performance
             params.append(vector_literal)
             if org_id:
                 params.append(org_id)
@@ -603,7 +637,7 @@ def hybrid_search(conn, vector_literal, keyword, top_k, filter_category=None, or
             params = [like_kw]
             if org_id:
                 params.append(org_id)
-            params.append(top_k * 10)
+            params.append(top_k * 3)  # Reduced from 10x to 3x for better performance
             params.append(vector_literal)
             if org_id:
                 params.append(org_id)

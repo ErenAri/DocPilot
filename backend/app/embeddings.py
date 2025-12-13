@@ -75,7 +75,22 @@ def embed_texts(texts: Sequence[str]):
     if not force_offline:
         try:
             m = get_model()
-            v = np.asarray(m.encode(list(texts), normalize_embeddings=True, convert_to_numpy=True))
+            # Process in batches to avoid memory issues with large documents
+            batch_size = int(os.getenv("EMBED_BATCH_SIZE", "32"))
+            text_list = list(texts)
+            
+            if len(text_list) <= batch_size:
+                # Process all at once if under batch size
+                v = np.asarray(m.encode(text_list, normalize_embeddings=True, convert_to_numpy=True))
+            else:
+                # Process in batches
+                results = []
+                for i in range(0, len(text_list), batch_size):
+                    batch = text_list[i:i + batch_size]
+                    batch_result = m.encode(batch, normalize_embeddings=True, convert_to_numpy=True)
+                    results.append(np.asarray(batch_result))
+                v = np.concatenate(results, axis=0)
+            
             target = get_embed_dim()
             # Adjust dimensions if model output differs from target
             if v.ndim == 1:
@@ -144,8 +159,23 @@ def score_pairs(query: str, passages: List[str]) -> List[float]:
     
     try:
         logger.debug(f"Reranking {len(passages)} passages")
-        pairs: List[List[str]] = [[query, passage] for passage in passages]
-        scores = reranker.predict(pairs)
+        
+        # Batch processing for better performance with many passages
+        batch_size = int(os.getenv("RERANK_BATCH_SIZE", "16"))
+        if len(passages) <= batch_size:
+            # Process all at once if under batch size
+            pairs: List[List[str]] = [[query, passage] for passage in passages]
+            scores = reranker.predict(pairs)
+        else:
+            # Process in batches
+            all_scores = []
+            for i in range(0, len(passages), batch_size):
+                batch = passages[i:i + batch_size]
+                pairs: List[List[str]] = [[query, passage] for passage in batch]
+                batch_scores = reranker.predict(pairs)
+                all_scores.extend(batch_scores)
+            scores = all_scores
+        
         # Normalize to a list of floats for typing consistency
         scores_array = np.asarray(scores, dtype=np.float32).reshape(-1)
         result = [float(x) for x in scores_array.tolist()]
